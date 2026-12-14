@@ -1,0 +1,72 @@
+server:
+  port: ${SERVER_PORT:8081}
+  forward-headers-strategy: framework
+  error:
+    include-message: never
+
+spring:
+  application:
+    name: edusmart-backend
+  datasource:
+    url: ${DB_URL:jdbc:postgresql://localhost:5434/edusmart}
+    username: ${DB_USERNAME:edusmart}
+    password: ${DB_PASSWORD:edusmart_dev}
+  jpa:
+    open-in-view: false
+    hibernate:
+      ddl-auto: validate
+    properties:
+      hibernate:
+        jdbc.time_zone: UTC
+        default_batch_fetch_size: 50
+  flyway:
+    enabled: true
+  servlet:
+    multipart:
+      max-file-size: 20MB
+      max-request-size: 21MB
+  jackson:
+    default-property-inclusion: non_absent
+    serialization:
+      write-dates-as-timestamps: false
+
+app:
+  jwt:
+    secret: ${JWT_SECRET:dev-only-secret-change-me-dev-only-secret-change-me}
+    access-ttl-minutes: ${JWT_ACCESS_TTL_MINUTES:15}
+    refresh-ttl-days: ${JWT_REFRESH_TTL_DAYS:7}
+    cookie-secure: ${COOKIE_SECURE:false}
+  cors:
+    allowed-origins: ${CORS_ALLOWED_ORIGINS:http://localhost:5176}
+  storage:
+    upload-dir: ${UPLOAD_DIR:./uploads}
+  ai:
+    base-url: ${AI_SERVICE_URL:http://localhost:8011}
+    internal-token: ${AI_INTERNAL_TOKEN:dev-internal-token}
+    timeout-seconds: ${AI_TIMEOUT_SECONDS:90}
+    generations-per-hour: ${AI_GENERATIONS_PER_HOUR:20}
+    max-context-chars: ${AI_MAX_CONTEXT_CHARS:12000}
+  seed-demo: ${APP_SEED_DEMO:true}
+  reminders:
+    cron: ${REMINDER_CRON:0 0 8 * * *}
+
+springdoc:
+  api-docs:
+    enabled: ${API_DOCS_ENABLED:true}
+  swagger-ui:
+    enabled: ${API_DOCS_ENABLED:true}
+    path: /swagger-ui.html
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health
+  endpoint:
+    health:
+      probes:
+        enabled: true
+
+logging:
+  level:
+    com.edusmart: INFO

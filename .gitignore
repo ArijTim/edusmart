@@ -11,3 +11,4 @@ uploads/
 .idea/
 .vscode/
 coverage/
+backend-run.log
