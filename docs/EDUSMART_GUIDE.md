@@ -844,7 +844,7 @@ CREATE TABLE teacher_profiles (
 CREATE TABLE refresh_tokens (
     id          BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     user_id     BIGINT       NOT NULL REFERENCES users (id) ON DELETE CASCADE,
-    token_hash  CHAR(64)     NOT NULL UNIQUE,
+    token_hash  VARCHAR(64)     NOT NULL UNIQUE,
     expires_at  TIMESTAMPTZ  NOT NULL,
     revoked_at  TIMESTAMPTZ,
     created_at  TIMESTAMPTZ  NOT NULL DEFAULT now()
@@ -1164,6 +1164,15 @@ CREATE INDEX ix_notifications_user ON notifications (user_id, created_at DESC);
 CREATE INDEX ix_notifications_unread ON notifications (user_id) WHERE read_at IS NULL;
 ```
 
+The second (and last) migration adds the rotation flag used by the refresh-token grace window (Chapter 7.5):
+
+```sql
+-- A token revoked by rotation (replaced by a new one) gets a 30 s grace window for concurrent
+-- refreshes from two tabs. A token revoked by logout or by reuse detection must never be accepted
+-- again: the flag tells the two cases apart.
+ALTER TABLE refresh_tokens ADD COLUMN rotated BOOLEAN NOT NULL DEFAULT FALSE;
+```
+
 ## 5.8 JPA entities (example)
 
 ```java
@@ -1428,6 +1437,10 @@ The filter does **not** hit the database on each request (stateless). Trade-off:
 
 **Rotation:** each `POST /api/auth/refresh` revokes the presented token and issues a new one. If a *revoked* token is presented again (sign of theft — attacker and user both hold a copy), all of the user's refresh tokens are revoked (**reuse detection**).
 
+**Multi-tab grace:** two tabs may refresh at the same moment with the same cookie. A token revoked *by rotation* (column `rotated = true`, added by migration `V2__refresh_token_rotation_flag.sql`) less than 30 seconds ago is therefore still accepted once. A token revoked for any other reason — logout, password change, account disabled — is refused immediately: an integration test found that the first version applied the grace window to logged-out tokens too, which the `rotated` flag fixed.
+
+**Ending sessions:** logout revokes the presented token; a password change or an admin disabling the account revokes **all** of the user's refresh tokens. An access token already issued stays valid until it expires (≤ 15 min) — the price of stateless JWTs.
+
 Why not store the access token in `localStorage`? Any XSS could read it. In memory + `HttpOnly` refresh cookie means an XSS can still act while the page is open, but cannot exfiltrate a long-lived credential.
 
 ## 7.6 Role-Based Access Control (RBAC) and permissions matrix
@@ -1498,14 +1511,14 @@ Every write on a module, lesson, objective, quiz, question walks up to its cours
 ```tsx
 type Props = { value: number; label: string };
 export function ProgressRing({ value, label }: Props) { /* … */ }   // props
-const [answers, setAnswers] = useState<Record<number, AnswerDraft>>({}); // state in QuizPlayerPage
+const [answers, setAnswers] = useState<Record<number, AnswerDraft>>({}); // state in QuizPlayer
 ```
 
 ## 8.3 Hooks
 - **`useState`** — local state.
 - **`useEffect`** — synchronise with something outside React (timers, subscriptions, DOM). In EduSmart: the quiz countdown timer and the lesson-time heartbeat (`setInterval` every 30 s while the document is visible, cleaned up in the effect's return function).
 - **`useMemo` / `useCallback`** — memoise derived values / functions when needed.
-- **Custom hooks** — `useAuth()`, `useCourses(filters)`, `useNotifications()` encapsulate logic and data fetching.
+- **Custom hooks** — `useAuth()` (`auth/AuthContext.tsx`), `useCourseDetail()`, `useEnrollments()`, `useLearningPath()`, `useEnroll()` (`hooks/queries.ts`), `useNotifications()`, `useUnreadCount()` (`hooks/notifications.ts`) and `useApiMutation()` (`hooks/mutate.ts`: invalidate + toast) encapsulate data fetching.
 - **Rules of hooks:** call them at the top level of a component, never in conditions or loops.
 
 ## 8.4 Context API
@@ -1537,7 +1550,7 @@ const [answers, setAnswers] = useState<Record<number, AnswerDraft>>({}); // stat
 ## 8.6 Axios and the API client
 `src/lib/api.ts` creates one Axios instance (`baseURL: '/api'`, `withCredentials: true`) with two interceptors:
 1. **Request interceptor:** adds `Authorization: Bearer <accessToken>` from the in-memory token store.
-2. **Response interceptor:** on `401`, calls `/auth/refresh` **once** (concurrent 401s share the same refresh promise), stores the new access token, replays the original request; if refresh fails, clears the session and redirects to `/login`.
+2. **Response interceptor:** on `401`, calls `/auth/refresh` **once** (concurrent 401s share the same refresh promise), stores the new access token, replays the original request; if refresh fails, it calls the session-expired handler registered by `AuthContext`, which clears the user — the route guards (`auth/guards.tsx`) then redirect to `/login`.
 
 On page reload the access token is gone (memory), so `AuthContext` calls `/auth/refresh` at startup: the `HttpOnly` cookie silently restores the session.
 
@@ -1565,7 +1578,8 @@ Forms use controlled inputs with a small validation function per form and displa
 ## 8.9 Reusable components, Tailwind CSS and shadcn/ui
 - **Tailwind CSS v4**: utility classes (`flex gap-4 rounded-xl bg-white p-6`) + design tokens defined in `src/index.css` with `@theme` (colours `--color-navy-950: #172554`, `--color-accent: #3B82F6`, …).
 - **shadcn/ui** is not a dependency but a *pattern*: components are copied into the project (`src/components/ui/button.tsx`, `card.tsx`, `dialog.tsx`, …), built on Radix primitives for accessibility and styled with Tailwind + `class-variance-authority`. You own and can modify the code.
-- **Lucide React** for icons, **Recharts** for charts (`LineChart` for score trends, `BarChart` for distributions and objective difficulty, `RadialBar`/progress rings for completion).
+- **Lucide React** for icons, **Recharts** for charts (`LineChart` for score trends, `BarChart` for score distributions, skill levels and daily attempts, `AreaChart` for monthly enrollments). Progress rings and the signature `MasteryBar` (graduated at the 50 % and 80 % level thresholds) are small hand-written SVG/CSS components in `components/ui/mastery.tsx`.
+- **Code splitting:** every page is loaded with `React.lazy`, so a student never downloads the teacher editor; Recharts lives in its own chunk.
 
 ## 8.10 How the frontend talks to Spring Boot
 
@@ -1576,7 +1590,7 @@ sequenceDiagram
   participant A as Axios (lib/api.ts)
   participant V as Vite dev proxy / nginx
   participant B as Spring Boot
-  P->>Q: useCourses({q, category, page})
+  P->>Q: useQuery(['courses', filters])
   Q->>A: GET /api/courses?q=java&page=0
   A->>V: + Authorization header
   V->>B: proxied to backend
@@ -1585,7 +1599,7 @@ sequenceDiagram
   Q-->>P: {data, isLoading, error}
 ```
 
-In development, Vite's `server.proxy` forwards `/api` to `http://localhost:8081`; in Docker, nginx forwards `/api` to `backend:8080`. In both cases the browser sees a single origin.
+In development, Vite's `server.proxy` forwards `/api` to `http://localhost:8081`; in Docker, nginx (`frontend/nginx.conf`) forwards `/api` to `backend:8081`. In both cases the browser sees a single origin.
 
 ---
 
@@ -1927,10 +1941,10 @@ Generation is a loop: the model outputs a probability distribution over the voca
 ## 13.4 Prompt engineering: system and user prompts
 - **System prompt:** stable instructions defining role, rules and output format.
 - **User prompt:** the specific task with its variables.
-- Techniques used: explicit role, explicit constraints list, **output schema** described in the prompt, "use only the provided material", ask for an explanation per question (forces the model to justify the key), lower temperature.
+- Techniques used: explicit role, explicit constraints list, **output schema** described in the prompt, "use only the provided material", ask for an explanation per question (forces the model to justify the key), and validation + retry with the errors instead of relying on sampling settings.
 
 ## 13.5 Temperature
-Controls sampling randomness: 0 ≈ always the most probable token (deterministic, repetitive), 1 = sample from the model's distribution. EduSmart uses **0.4** for quiz generation (some variety, mostly factual) and **0.3** for explanations.
+Controls sampling randomness: 0 ≈ always the most probable token (deterministic, repetitive), 1 = sample from the model's distribution. The provider interface carries a temperature (**0.4** for quiz generation, **0.3** for explanations) and the **OpenAI-compatible** provider sends it. **Current Claude models no longer accept sampling parameters**, so the Anthropic provider does not send it; it controls the depth/cost trade-off with `output_config.effort = "medium"` instead. This is why EduSmart's reliability comes from grounding, validation and retries — not from a temperature value.
 
 ## 13.6 Structured output and JSON
 The model must return JSON matching a schema. EduSmart does not trust it blindly:
@@ -1971,7 +1985,7 @@ sequenceDiagram
   BE->>AI: POST generate-quiz (X-Internal-Token)
   AI->>AI: build system + user prompt
   loop up to 1 + AI_MAX_RETRIES
-    AI->>L: messages (temperature 0.4)
+    AI->>L: system + user messages
     L-->>AI: text
     AI->>AI: extract JSON → Pydantic → rules
   end
@@ -2109,11 +2123,12 @@ class LLMProvider(ABC):
     model: str
 
     @abstractmethod
-    async def complete(self, system: str, user: str, *, temperature: float, max_tokens: int) -> str: ...
+    async def complete(self, system: str, user: str, *, temperature: float, max_tokens: int,
+                       task: dict | None = None) -> str: ...   # task: structured request, used only by the mock
 ```
 
-- `MockProvider` (default, `AI_PROVIDER=mock`): **deterministic** — builds valid questions from the request (topic, objectives, sentences of the lesson text) without any network call. Used for development, demos without a key, and all automated tests.
-- `AnthropicProvider` (`AI_PROVIDER=anthropic`, `ANTHROPIC_API_KEY`, `AI_MODEL`): official `anthropic` SDK, async client.
+- `MockProvider` (default, `AI_PROVIDER=mock`): **deterministic** — builds valid questions from the structured `task` (topic, objectives, sentences of the lesson text; four generic statements are used when there is no material) without any network call. Used for development, demos without a key, and the automated tests. Its questions are mechanically correct but pedagogically shallow: it exists to exercise the pipeline, not to replace a real model.
+- `AnthropicProvider` (`AI_PROVIDER=anthropic`, `ANTHROPIC_API_KEY`, `AI_MODEL`, default model `claude-opus-5-5`): official `anthropic` SDK (`AsyncAnthropic`), `output_config.effort = "medium"`, no temperature. With `ANTHROPIC_FALLBACKS=default` (the default) it uses the server-side fallback beta so that a request declined by a safety classifier is retried on a fallback model; an empty value disables it. A remaining `refusal` stop reason is mapped to `LLMError` (→ 502).
 - `OpenAICompatibleProvider` (`AI_PROVIDER=openai_compatible`, `OPENAI_BASE_URL`, `OPENAI_API_KEY`, `AI_MODEL`): any server implementing the OpenAI Chat Completions API — including **local models** served by Ollama, LM Studio or vLLM.
 
 `get_provider()` is a cached factory reading `Settings`; tests override it with `app.dependency_overrides`.
@@ -2229,8 +2244,8 @@ Why polling and not WebSockets? Notifications are not time-critical (30 s latenc
 |---|---|---|---|---|
 | `postgres` | `postgres:16-alpine` | 5432 | no | `pg_isready` |
 | `ai-service` | `./python-ai-service` (python:3.12-slim) | 8000 | no | `GET /health` |
-| `backend` | `./backend` (maven:3-eclipse-temurin-17 → eclipse-temurin:17-jre) | 8080 | `${BACKEND_PORT:-8081}` (Swagger, optional) | `GET /actuator/health` |
-| `frontend` | `./frontend` (node:22-alpine → nginx:alpine) | 80 | `${FRONTEND_PORT:-3010}` | `wget /` |
+| `backend` | `./backend` (eclipse-temurin:17-jdk + Maven wrapper → eclipse-temurin:17-jre, non-root) | 8081 | `${BACKEND_PORT:-8081}` (direct API/Swagger access, optional) | `curl /actuator/health` |
+| `frontend` | `./frontend` (node:22-alpine → nginx:1.27-alpine; SPA fallback, `/api` reverse proxy, security headers) | 80 | `${FRONTEND_PORT:-3010}` | `wget /` |
 
 Start order enforced by health checks: postgres → ai-service → backend → frontend.
 
@@ -2272,40 +2287,39 @@ Full details: `docs/DEPLOYMENT_GUIDE.md`.
 - **API test:** HTTP-level test of an endpoint (`MockMvc` performs requests through the full Spring MVC + Security stack without a network socket).
 - **JUnit 5:** test framework (`@Test`, `@ParameterizedTest`, `@BeforeEach`, `@Nested`).
 - **Mockito:** creates mocks (`mock(Repo.class)`), stubs (`when(...).thenReturn(...)`), verifies (`verify(notifications).notify(...)`).
-- **Spring Boot Test:** `@SpringBootTest` starts the application context; `@AutoConfigureMockMvc` provides `MockMvc`; `@ServiceConnection` (with Testcontainers) wires the datasource to a throwaway PostgreSQL container — tests run against the same database engine as production, with Flyway migrations applied.
-- **Test data:** each IT creates its own users/courses through small builders in `support.TestDataFactory`; the database is cleaned between tests.
+- **Spring Boot Test:** `@SpringBootTest` starts the application context; `@AutoConfigureMockMvc` provides `MockMvc`; `support.IntegrationTest` starts **one** throwaway `postgres:16-alpine` Testcontainer for the whole run and wires it with `@DynamicPropertySource` — tests run against the same database engine as production, with the Flyway migrations applied and the demo seed loaded.
+- **Test data:** the shared database is not wiped; instead each IT that changes state creates its own users with unique e-mails through `support.TestDataFactory` (which goes through the public API, like the frontend), so tests stay independent of their order.
 - **Mocking the LLM:** Python tests inject a `ScriptedProvider` returning predefined strings (valid JSON, invalid JSON, missing fields, wrong type, raising timeout). Spring tests mock `AiServiceClient` with `@MockitoBean`. No test calls a real LLM.
 - **Security testing:** each protected endpoint has negative tests (no token → 401, wrong role → 403, other owner → 403/404).
 
-## 17.3 Test cases (realistic)
+## 17.3 Test cases (what is really automated)
 
-| Area | Test | Expected |
+Every row below is an existing test; names are the real method names.
+
+| Area | Test class → case | Expected |
 |---|---|---|
-| Auth | register valid student | 201, role STUDENT, access token, refresh cookie `HttpOnly` |
-| Auth | register duplicate email (different case) | 409 |
-| Auth | login wrong password | 401 "Invalid email or password" |
-| Auth | refresh rotation; reuse of old refresh token | new token works; old → 401 and all tokens revoked |
-| Auth | disabled user login | 401 |
-| Course | teacher creates course | 201 DRAFT, owner = teacher |
-| Course | publish without lessons | 400 |
-| Course | other teacher updates course | 403 |
-| Course | delete published course | 409 |
-| Course | catalog lists only published | drafts absent |
-| Enrollment | enroll twice | second 409 |
-| Enrollment | enroll in draft course | 404 |
-| Progress | complete all lessons | 100 %, enrollment COMPLETED |
-| Progress | non-enrolled student opens lesson | 403 |
-| Quiz | delivery JSON has no `correct`/`explanation` | asserted on raw JSON |
-| Quiz | attempt limit | (max+1)-th start → 409 |
-| Grading | single choice right/wrong; multiple-select partial; short answer normalised match; unmatched → PENDING_REVIEW | exact points |
-| Grading | manual grading finalises attempt | GRADED, passed computed |
-| Grading | option id of another question | 400 |
-| Results | student reads another student's attempt | 404 |
-| Recommendations | weak objective → REVIEW_LESSON HIGH with reason; weak prerequisite → STUDY_PREREQUISITE ranked first; no attempt → only CONTINUE_LESSON | asserted |
-| AI (Spring) | generation creates DRAFT quiz with source AI, even if payload says otherwise | DRAFT |
-| AI (Spring) | AI service error | 502, generation FAILED, no quiz |
-| AI (Python) | valid output; invalid JSON then valid (retry); missing fields; invalid type; duplicate statements; timeout; provider error | 200 / 200 after retry / 422 / 422 / 422 / 504 / 502 |
-| Frontend | login form validation & error display; role-based navigation items; course card rendering; quiz answer selection & submit payload; result display; recommendation list | Vitest |
+| Auth (IT) | `AuthControllerIT.registerCreatesAStudentAndSetsAnHttpOnlyRefreshCookie` | 201, role STUDENT, access token, `HttpOnly` refresh cookie |
+| Auth (IT) | `registrationRejectsDuplicatesAndWeakPasswords` | duplicate e-mail (other case) 409, weak password 400 |
+| Auth (IT) | `loginWithWrongPasswordIsUnauthorizedWithoutDetail` | 401, no hint whether the e-mail exists |
+| Auth (IT) | `refreshRotatesTheCookieAndLogoutRevokesIt` | new cookie each refresh; after logout the token → 401 (the 30 s grace does **not** apply to a logged-out token) |
+| Auth (IT) | `passwordChangeRevokesEverySession`, `disablingAnAccountEndsItsSessions` | old refresh cookie → 401; disabled user cannot log in |
+| JWT (unit) | `JwtServiceTest` | round trip; tampered/foreign/expired tokens rejected; secret < 32 bytes refused |
+| Security (IT) | `SecurityIT` | no token → 401 on protected routes; wrong role → 403; student analytics only for the caller; no password hash in admin user list |
+| Course (IT) | `CourseControllerIT` | catalog lists only published courses; drafts stay private; only owner/admin edits (other teacher 403); students cannot manage courses; invalid course → field errors; double enrollment refused |
+| Quiz (IT) | `AttemptControllerIT.quizDeliveryNeverLeaksTheAnswerKey` | raw delivery JSON contains no `correct`, `explanation`, accepted answers |
+| Quiz (IT) | `notEnrolledStudentCannotStartAQuiz`, `perfectSubmissionIsGradedServerSideAndCannotBeSubmittedTwice`, `answersOfAnotherQuizAreIgnoredAndTheScoreIsZero` | 403/404; GRADED 100 %, second submit 409, another student → 404; foreign option ids score 0 |
+| Grading (unit) | `GradingServiceTest` | single choice & true/false all-or-nothing; multiple-select partial credit; short answer normalised match; unmatched → PENDING_REVIEW; blank → 0 without review; percentage rounding |
+| Validation (unit) | `QuestionValidatorTest` | option counts and correct-option rules per type, distinct options |
+| Skill model (unit) | `SkillModelTest` | first evidence = mastery; later evidence EMA 0.4/0.6; clamping; level thresholds 0.5 / 0.8 |
+| Recommendations (unit) | `RecommendationEngineTest` | scoring formula and priorities; new student → next lesson only; weak prerequisite first with an explanation; developing objective → review; failed quiz with attempts left → retry; proficient → advanced quiz (hidden while a gap remains); top-8 cap |
+| AI (Spring IT) | `AiQuizServiceIT` (`AiServiceClient` mocked) | 1 valid + 2 invalid questions → DRAFT quiz, `source = AI`, 2 rejected; AI failure → 502 and generation FAILED; other teacher and students → 403 |
+| AI (Python) | `test_generate_quiz.py` | internal token required; health hides secrets; code-fenced JSON accepted; invalid JSON then valid → retried with feedback; missing fields/wrong types → 422; rule violations reported; timeout → 504; hanging provider cut by the service timeout; provider error → 502; long material truncated and delimited; validate and explain endpoints |
+| AI (Python) | `test_quiz_rules.py`, `test_providers.py` | every semantic rule, duplicate detection, JSON extraction; provider factory; OpenAI-compatible request/response, HTTP errors and timeouts mapped |
+| Frontend | `navigation.test.ts`, `LoginPage.test.tsx`, `QuizPlayer.test.tsx` | role menus never expose other areas; login validation and generic 401 message; submission payload (incl. unanswered questions), countdown auto-submit exactly once, no notion of "correct" in the player |
+
+Totals at the last run: backend **66** tests (41 unit + 25 integration), AI service **41**, frontend **11** — all passing.
+
+Not automated (checked manually in a browser against the running stack): lesson time heartbeat, thumbnail/PDF uploads, the teacher course/quiz editors, the grading screen and the admin pages.
 
 ## 17.4 Running the tests
 
@@ -3104,7 +3118,7 @@ Educational data is personal data (GDPR): minimisation (the AI service receives 
 - **Remember:** versioned, immutable, expand/contract.
 
 ### L8. Concurrent refresh from two browser tabs — what happens with rotation? 🔴
-- **Answer:** Both tabs send the same refresh cookie; the first rotates it; the second presents a token that was just revoked. Strict reuse detection would log the user out. EduSmart accepts a token revoked by rotation less than 30 seconds ago (grace window) and issues a new one; a revoked token older than that is treated as theft and revokes all the user's refresh tokens. Within a tab, Axios uses a single-flight refresh promise.
+- **Answer:** Both tabs send the same refresh cookie; the first rotates it; the second presents a token that was just revoked. Strict reuse detection would log the user out. EduSmart accepts a token revoked *by rotation* (flag `rotated`, migration V2) less than 30 seconds ago (grace window) and issues a new one; a revoked token older than that is treated as theft and revokes all the user's refresh tokens. Tokens revoked by logout, password change or account deactivation never get the grace. Within a tab, Axios uses a single-flight refresh promise.
 - **Simply:** A short grace period avoids logging out users who open several tabs.
 - **In EduSmart:** `RefreshTokenService.rotate`, `AuthControllerIT`.
 - **Follow-up:** Security cost of the grace window? (A stolen token used within 30 s of rotation is not detected — accepted trade-off.)

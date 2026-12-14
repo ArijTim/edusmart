@@ -182,7 +182,7 @@ function ResourcesDialog({ courseId, lesson, onClose }: { courseId: number; less
           <Button type="submit" size="sm" loading={addLink.isPending}><Plus /> Add</Button>
         </form>
         <div className="space-y-3">
-          <p className="eyebrow">Upload a PDF (max 10 MB)</p>
+          <p className="eyebrow">Upload a PDF (max 20 MB)</p>
           <Field label="Title (optional)">{(p) => <Input {...p} value={pdfTitle} onChange={(e) => setPdfTitle(e.target.value)} />}</Field>
           <label className="flex cursor-pointer items-center justify-center gap-2 rounded-xl border-2 border-dashed border-line p-6 text-sm text-muted hover:border-accent">
             <Upload className="size-4" /> {upload.isPending ? 'Uploading…' : 'Choose a PDF file'}

@@ -33,7 +33,7 @@ export default function AdminCategoriesPage() {
       </div>
       {editing && <CategoryDialog category={editing === 'new' ? undefined : editing} onClose={() => setEditing(null)} />}
       <ConfirmDialog open={!!deleting} onOpenChange={() => setDeleting(null)} title={`Delete “${deleting?.name}”?`}
-        description="Only possible when no course uses this category." loading={remove.isPending} onConfirm={() => deleting && remove.mutate(deleting.id)} />
+        description="Courses using it become uncategorised. This cannot be undone." loading={remove.isPending} onConfirm={() => deleting && remove.mutate(deleting.id)} />
     </>
   )
 }

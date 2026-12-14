@@ -91,7 +91,7 @@ export default function CourseEditorPage() {
               <Card>
                 <CardHeader eyebrow="Danger zone" title="Delete course" />
                 <CardBody>
-                  <p className="mb-3 text-sm text-muted">Only possible while no student is enrolled. Archive the course otherwise.</p>
+                  <p className="mb-3 text-sm text-muted">Only draft courses can be deleted. Archive a published course instead.</p>
                   <Button variant="danger" onClick={() => setConfirm('delete')}><Trash2 /> Delete course</Button>
                 </CardBody>
               </Card>

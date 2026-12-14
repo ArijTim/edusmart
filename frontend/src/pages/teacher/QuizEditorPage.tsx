@@ -79,7 +79,7 @@ export default function QuizEditorPage() {
           <TabsTrigger value="attempts">Attempts</TabsTrigger>
         </TabsList>
         <TabsContent value="questions">
-          {!draft && quiz.hasAttempts && <p className="mb-4 text-sm text-muted">Students already took this quiz: editing questions changes future attempts only.</p>}
+          {quiz.hasAttempts && <p className="mb-4 rounded-xl bg-surface-2 p-3 text-sm text-muted">Students already took this quiz: settings and questions are locked so results stay consistent. Archive it and create a new version to change it.</p>}
           {untagged > 0 && <p className="mb-4 text-sm text-amber">{untagged} question(s) have no learning objective — they will not update students' mastery.</p>}
           {questions.length === 0 && <EmptyState title="No question yet" action={<Button onClick={() => setQuestionDialog('new')}><Plus /> Add a question</Button>} />}
           <ol className="space-y-3">
