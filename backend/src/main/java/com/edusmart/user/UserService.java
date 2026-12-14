@@ -3,6 +3,7 @@ package com.edusmart.user;
 import com.edusmart.common.Exceptions.*;
 import com.edusmart.common.PageRequests;
 import com.edusmart.common.PageResponse;
+import com.edusmart.auth.RefreshTokenRepository;
 import com.edusmart.user.UserDtos.*;
 import lombok.RequiredArgsConstructor;
 import org.springframework.data.domain.Sort;
@@ -18,6 +19,7 @@ public class UserService {
     private final StudentProfileRepository studentProfiles;
     private final TeacherProfileRepository teacherProfiles;
     private final PasswordEncoder passwordEncoder;
+    private final RefreshTokenRepository refreshTokens;
 
     /** Creates a user and the profile matching its role. Used by registration and by administrators. */
     @Transactional
@@ -60,6 +62,10 @@ public class UserService {
         }
         User user = require(userId);
         user.setEnabled(enabled);
+        if (!enabled) {
+            // Ends every session now; the short-lived access token cannot be refreshed any more.
+            refreshTokens.revokeAllForUser(userId, java.time.Instant.now());
+        }
         return UserDto.from(user);
     }
 
@@ -101,5 +107,7 @@ public class UserService {
             throw new BadRequestException("The current password is incorrect");
         }
         u.setPasswordHash(passwordEncoder.encode(req.newPassword()));
+        // A password change signs out every other device (including a possible attacker's).
+        refreshTokens.revokeAllForUser(userId, java.time.Instant.now());
     }
 }

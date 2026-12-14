@@ -10,7 +10,9 @@ import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.patch;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
 
 class AuthControllerIT extends IntegrationTest {
@@ -79,5 +81,39 @@ class AuthControllerIT extends IntegrationTest {
         mvc.perform(post("/api/auth/logout").cookie(second)).andExpect(status().is2xxSuccessful());
         mvc.perform(post("/api/auth/refresh").cookie(second)).andExpect(status().isUnauthorized());
         mvc.perform(post("/api/auth/refresh")).andExpect(status().isUnauthorized());
+    }
+
+    @Test
+    void passwordChangeRevokesEverySession() throws Exception {
+        String email = "pwd-" + UUID.randomUUID() + "@test.dev";
+        MvcResult reg = mvc.perform(data.with(post("/api/auth/register"), null, registration(email, "Student2026")))
+                .andExpect(status().isCreated()).andReturn();
+        Cookie cookie = reg.getResponse().getCookie("edusmart_refresh");
+        String token = json.readTree(reg.getResponse().getContentAsString()).get("accessToken").asText();
+
+        mvc.perform(data.with(put("/api/users/me/password"), token,
+                Map.of("currentPassword", "wrong-pass1", "newPassword", "Changed2026"))).andExpect(status().isBadRequest());
+        mvc.perform(data.with(put("/api/users/me/password"), token,
+                Map.of("currentPassword", "Student2026", "newPassword", "Changed2026"))).andExpect(status().is2xxSuccessful());
+
+        mvc.perform(post("/api/auth/refresh").cookie(cookie)).andExpect(status().isUnauthorized());
+        mvc.perform(data.with(post("/api/auth/login"), null, Map.of("email", email, "password", "Changed2026")))
+                .andExpect(status().isOk());
+    }
+
+    @Test
+    void disablingAnAccountEndsItsSessions() throws Exception {
+        String email = "off-" + UUID.randomUUID() + "@test.dev";
+        MvcResult reg = mvc.perform(data.with(post("/api/auth/register"), null, registration(email, "Student2026")))
+                .andExpect(status().isCreated()).andReturn();
+        Cookie cookie = reg.getResponse().getCookie("edusmart_refresh");
+        long id = json.readTree(reg.getResponse().getContentAsString()).get("user").get("id").asLong();
+
+        String admin = data.login("admin@edusmart.dev");
+        mvc.perform(data.with(patch("/api/admin/users/" + id + "/status"), admin, Map.of("enabled", false)))
+                .andExpect(status().isOk());
+        mvc.perform(post("/api/auth/refresh").cookie(cookie)).andExpect(status().isUnauthorized());
+        mvc.perform(data.with(post("/api/auth/login"), null, Map.of("email", email, "password", "Student2026")))
+                .andExpect(status().isUnauthorized());
     }
 }
