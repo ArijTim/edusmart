@@ -32,6 +32,10 @@ public class RefreshToken {
 
     private Instant revokedAt;
 
+    /** true = revoked because it was replaced (rotation); false = revoked by logout or reuse detection. */
+    @Column(nullable = false)
+    private boolean rotated;
+
     @CreationTimestamp
     private Instant createdAt;
 }

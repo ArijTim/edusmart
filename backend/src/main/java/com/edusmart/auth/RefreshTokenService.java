@@ -24,6 +24,7 @@ import java.util.HexFormat;
  *   <li>Rotate: the presented token is revoked and a new one issued.</li>
  *   <li>Reuse: a token revoked more than {@link #ROTATION_GRACE} ago is treated as stolen and every token of the
  *       user is revoked. Inside the grace window (two tabs refreshing at once) a new token is issued.</li>
+ *   <li>A token revoked by logout (not rotated) is rejected at once: the grace window never applies to it.</li>
  * </ul>
  */
 @Service
@@ -64,6 +65,9 @@ public class RefreshTokenService {
         Instant now = Instant.now();
         User user = token.getUser();
         if (token.getRevokedAt() != null) {
+            if (!token.isRotated()) {
+                throw new UnauthorizedException("Session ended, please log in again");   // logout or reuse revocation
+            }
             if (token.getRevokedAt().plus(ROTATION_GRACE).isBefore(now)) {
                 log.warn("Refresh token reuse detected for user {} — revoking all sessions", user.getId());
                 repo.revokeAllForUser(user.getId(), now);
@@ -71,6 +75,7 @@ public class RefreshTokenService {
             }
         } else {
             token.setRevokedAt(now);
+            token.setRotated(true);
         }
         if (token.getExpiresAt().isBefore(now)) {
             throw new UnauthorizedException("Refresh token expired");
