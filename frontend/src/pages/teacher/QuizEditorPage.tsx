@@ -44,6 +44,7 @@ export default function QuizEditorPage() {
   if (editor.error || !editor.data) return <ErrorState error={editor.error} onRetry={() => editor.refetch()} />
   const { quiz, questions } = editor.data
   const draft = quiz.status === 'DRAFT'
+  const locked = quiz.hasAttempts // the server refuses any change once a student has attempted the quiz
   const untagged = questions.filter((q) => !q.objective).length
   const objectives = content.data?.objectives ?? []
 
@@ -53,7 +54,7 @@ export default function QuizEditorPage() {
         eyebrow={<span className="flex flex-wrap items-center gap-2"><Link to={`/teacher/courses/${quiz.courseId}`} className="hover:text-accent">{quiz.courseTitle}</Link> <StatusBadge status={quiz.status} />{quiz.source === 'AI' && <Badge tone="amber"><Sparkles className="size-3" /> AI-generated</Badge>}</span>}
         title={quiz.title} description={quiz.description}
         actions={<>
-          <Button variant="outline" onClick={() => setSettings(true)}><Settings2 /> Settings</Button>
+          {!locked && <Button variant="outline" onClick={() => setSettings(true)}><Settings2 /> Settings</Button>}
           {quiz.status !== 'PUBLISHED' && <Button variant="success" onClick={() => setConfirm('publish')} disabled={!questions.length}><Rocket /> Publish</Button>}
           {quiz.status === 'PUBLISHED' && <Button variant="outline" onClick={() => setConfirm('archive')}><Archive /> Archive</Button>}
         </>} />
@@ -79,9 +80,9 @@ export default function QuizEditorPage() {
           <TabsTrigger value="attempts">Attempts</TabsTrigger>
         </TabsList>
         <TabsContent value="questions">
-          {quiz.hasAttempts && <p className="mb-4 rounded-xl bg-surface-2 p-3 text-sm text-muted">Students already took this quiz: settings and questions are locked so results stay consistent. Archive it and create a new version to change it.</p>}
+          {locked && <p className="mb-4 rounded-xl bg-surface-2 p-3 text-sm text-muted">Students already took this quiz: settings and questions are locked so results stay consistent. Archive it and create a new version to change it.</p>}
           {untagged > 0 && <p className="mb-4 text-sm text-amber">{untagged} question(s) have no learning objective — they will not update students' mastery.</p>}
-          {questions.length === 0 && <EmptyState title="No question yet" action={<Button onClick={() => setQuestionDialog('new')}><Plus /> Add a question</Button>} />}
+          {questions.length === 0 && <EmptyState title="No question yet" action={!locked && <Button onClick={() => setQuestionDialog('new')}><Plus /> Add a question</Button>} />}
           <ol className="space-y-3">
             {questions.map((q, i) => (
               <li key={q.id} className="rounded-2xl border border-line bg-surface p-5">
@@ -89,11 +90,13 @@ export default function QuizEditorPage() {
                   <span className="eyebrow">Q{i + 1} · {humanize(q.type)} · {humanize(q.difficulty)}</span>
                   {q.objective ? <Badge tone="accent">{q.objective.code}</Badge> : <Badge tone="amber">no objective</Badge>}
                   <span className="numeric ml-auto text-sm font-semibold">{Number(q.points)} pt</span>
-                  {quiz.source === 'AI' && draft && (
+                  {quiz.source === 'AI' && draft && !locked && (
                     <Button size="sm" variant="ghost" loading={regenerate.isPending && regenerate.variables === q.id} onClick={() => regenerate.mutate(q.id)}><RefreshCw /> Regenerate</Button>
                   )}
-                  <Button size="sm" variant="ghost" onClick={() => setQuestionDialog(q)}><Pencil /> Edit</Button>
-                  <Button size="icon" variant="ghost" className="size-8" onClick={() => setDeletingQ(q)} aria-label={`Delete question ${i + 1}`}><Trash2 className="size-4" /></Button>
+                  {!locked && <>
+                    <Button size="sm" variant="ghost" onClick={() => setQuestionDialog(q)}><Pencil /> Edit</Button>
+                    <Button size="icon" variant="ghost" className="size-8" onClick={() => setDeletingQ(q)} aria-label={`Delete question ${i + 1}`}><Trash2 className="size-4" /></Button>
+                  </>}
                 </div>
                 <p className="mt-2 font-medium">{q.statement}</p>
                 <ul className="mt-3 grid gap-1.5 sm:grid-cols-2">
@@ -107,10 +110,12 @@ export default function QuizEditorPage() {
               </li>
             ))}
           </ol>
-          {questions.length > 0 && <Button className="mt-4" variant="outline" onClick={() => setQuestionDialog('new')}><Plus /> Add question</Button>}
-          <div className="mt-10 border-t border-line pt-6">
-            <Button variant="danger" size="sm" onClick={() => setConfirm('delete')}><Trash2 /> Delete quiz</Button>
-          </div>
+          {questions.length > 0 && !locked && <Button className="mt-4" variant="outline" onClick={() => setQuestionDialog('new')}><Plus /> Add question</Button>}
+          {!locked && (
+            <div className="mt-10 border-t border-line pt-6">
+              <Button variant="danger" size="sm" onClick={() => setConfirm('delete')}><Trash2 /> Delete quiz</Button>
+            </div>
+          )}
         </TabsContent>
         <TabsContent value="attempts"><QuizAttempts quizId={quizId} /></TabsContent>
       </Tabs>
